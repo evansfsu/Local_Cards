@@ -1,0 +1,363 @@
+LOCAL RAINBET-LIKE CASINO LAB (OFFLINE) — MINIMAL SOFTWARE ARCHITECTURE + BUILD STRATEGY
+====================================================================================
+
+Purpose / Scope
+---------------
+Build a completely local (no internet required) casino-style platform for research and security study:
+- 1x Central machine (server + admin/cashier + provable/audit display)
+- 1x Player client device (kiosk/browser) on the same LAN
+- Limited game catalog:
+  - “Originals”-style: Mines, Tower, Plinko, Chicken Run (stepwise survival)
+  - Classic casino: Dice, Roulette, Blackjack 
+- User balance exists only locally; credits/debits are performed by Admin/Cashier input.
+- Provably-fair minimum requirements are met (commit -> derive -> reveal + deterministic replay).
+
+IMPORTANT ABOUT UI THEME
+------------------------
+Frontend styling should *mimic the general look and feel* of Rainbet (dark, modern, neon-accent “crypto casino”
+aesthetic) to support UX research. Avoid copying Rainbet’s logos, trademarks. Build an original theme that is “Rainbet-inspired,” not a pixel-perfect clone.
+
+Design Invariants (Non-Negotiables)
+-----------------------------------
+1) Client device is UNTRUSTED:
+   - The kiosk can be tampered with; never rely on it for outcomes, balances, or win/loss logic.
+
+2) Server is AUTHORITATIVE:
+   - Only the central server decides outcomes and finalizes wallet changes.
+
+3) Money is an APPEND-ONLY LEDGER:
+   - Never “set balance.” Only create ledger entries (credit/debit/wager/payout) with full audit trail.
+
+4) Provably fair is REPRODUCIBLE:
+   - Every bet is replayable from stored inputs (server seed reveal + client seed + nonce + params + algoVersion).
+
+5) Changes are AUDITABLE:
+   - Log and optionally hash-chain critical events to make tampering detectable.
+
+Minimum System Architecture (2 Devices)
+---------------------------------------
+A) Central Machine (the “casino box”)
+   - Node.js + TypeScript backend API (single process is fine)
+   - Database (SQLite for simplicity; MySQL/Postgres if you want closer-to-production)
+   - Three web UIs served by the same backend:
+     1) /player  (player UI)
+     2) /admin   (cashier/admin UI)
+     3) /audit   (provably fair display + verification tools)
+   - Optional: local file-based append-only audit log
+
+B) Client Device (player kiosk)
+   - Kiosk-mode browser pointed to: http://CENTRAL_IP:PORT/player
+   - No local “game outcome” logic; only rendering and inputs.
+
+Keep it simple:
+- One backend, one database, one web app with three routes/roles.
+
+Provably Fair (Minimum Viable, Offline)
+---------------------------------------
+Per user (or per “session”), store:
+- serverSeed (secret until reveal)
+- serverSeedHash = SHA256(serverSeed)  (commitment shown BEFORE betting)
+- clientSeed (player-selected or auto-generated; shown to player)
+- nonce (increments once per bet)
+
+For each bet:
+- Inputs:
+  - serverSeed (secret)
+  - clientSeed
+  - nonce
+  - gameId
+  - normalized game params (canonical JSON)
+  - algoVersion (string)
+- Output:
+  - H = HMAC_SHA256(key=serverSeed, msg=clientSeed + ":" + nonce + ":" + gameId + ":" + canonicalParams + ":" + algoVersion)
+  - Use H as deterministic byte stream for RNG.
+
+Seed rotation / reveal:
+- When the serverSeed is rotated, reveal the old serverSeed.
+- The audit/verification tool can recompute:
+  - serverSeedHash (must match what was committed)
+  - bet outcomes for all bets made with that seed
+
+Algorithm versioning:
+- Store algoVersion in every bet.
+- Show algoVersion on /audit.
+- If game logic changes, bump algoVersion; old bets remain verifiable.
+
+Deterministic RNG Stream Helper (One for All Games)
+---------------------------------------------------
+Implement a shared RNG module:
+- makeRng(serverSeed, clientSeed, nonce, gameId, params, algoVersion) -> rng
+- rng.nextU32()
+- rng.nextFloat01()
+- rng.uniformInt(maxExclusive) using REJECTION SAMPLING (avoid modulo bias)
+
+All games must consume RNG values in a documented, fixed order.
+This prevents verification breakage and hidden bias.
+
+Recommended Local Stack (Simple + “Rainbet-ish”)
+-----------------------------------------------
+Backend:
+- Node.js + TypeScript
+- Framework:
+  - Minimal: Fastify or Express
+  - Structured: NestJS (more ceremony, clean modules)
+DB:
+- SQLite (fastest to build; enable WAL mode)
+- Or MySQL/Postgres if desired
+ORM:
+- Prisma (typed + fast iteration)
+Frontend:
+- React + Vite (fast dev loop)
+- Styling: Tailwind or CSS modules (dark theme + neon accent tokens)
+
+Suggested Repo Layout (Monorepo, but still simple)
+--------------------------------------------------
+/apps
+  /api            (Node/TS backend)
+  /web-player     (player UI)
+  /web-admin      (admin/cashier UI)
+  /web-audit      (audit/provably fair display)
+/packages
+  /provably-fair  (seed mgmt, HMAC stream, verification)
+  /games          (game engines: mines/tower/plinko/chicken/dice/etc.)
+  /ledger         (wallet ledger rules, invariants)
+  /shared         (types, validation, canonical JSON helper)
+
+You can also keep everything in one “api” app with static frontend build outputs if you want maximum simplicity.
+
+Database Model (Minimal but Correct)
+------------------------------------
+TABLE: users
+- id
+- username
+- pin_hash or password_hash
+- role: PLAYER | ADMIN | CASHIER
+- created_at, updated_at
+
+TABLE: provably_fair_state
+- user_id (PK)
+- server_seed_hash (current commitment shown to player)
+- server_seed_encrypted (or plaintext if acceptable for lab; encryption recommended)
+- client_seed
+- nonce
+- algo_version
+- updated_at
+
+TABLE: wallet_ledger  (append-only)
+- id
+- user_id
+- type: ADMIN_CREDIT | ADMIN_DEBIT | BET_WAGER | BET_PAYOUT
+- amount
+- reason (required for admin actions)
+- actor_admin_id (nullable for system)
+- created_at
+- prev_hash (optional)
+- hash (optional)
+
+TABLE: bets
+- id (betId)
+- user_id
+- game_id
+- wager
+- payout
+- profit
+- params_json (CANONICAL form)
+- result_json (what happened)
+- server_seed_hash
+- client_seed
+- nonce
+- algo_version
+- created_at
+
+CANONICAL PARAMS REQUIREMENT:
+- Always serialize params with stable ordering and types (canonical JSON).
+- Store EXACT canonicalParams string used in the HMAC message for verification.
+
+Core API Endpoints (Minimal)
+----------------------------
+Auth (local-only):
+- POST /api/login
+- POST /api/logout
+- GET  /api/me
+
+Player:
+- GET  /api/player/state         (balance, current commitment hash, clientSeed, nonce)
+- POST /api/player/client-seed   (set new clientSeed)
+- POST /api/bet                  (place a bet; server resolves immediately for 1-step games)
+- POST /api/game/move            (for multi-step games: mines clicks, tower picks, chicken steps)
+- POST /api/cashout              (for games with cashout)
+
+Admin/Cashier:
+- POST /api/admin/credit         (admin credit with reason)
+- POST /api/admin/debit          (admin debit with reason)
+- POST /api/admin/seed/rotate    (reveal old seed, generate new, publish hash)
+- GET  /api/admin/users
+- GET  /api/admin/ledger
+- GET  /api/admin/bets
+
+Audit:
+- GET  /api/audit/feed           (recent bets + verification payload)
+- POST /api/audit/verify         (replay a bet outcome from payload)
+
+Game Implementation Strategy (Server-Authoritative)
+---------------------------------------------------
+Golden rule: the kiosk never decides win/lose.
+It requests actions; server returns authoritative outcomes + next UI state.
+
+Phase 1 (fastest to implement & validate):
+1) Dice
+- RNG -> value in [0, 100)
+- Win check: under/over
+- Store verification payload per bet
+
+2) Mines
+- Use RNG stream to shuffle positions (Fisher-Yates)
+- First K indices are mines
+- On each click, server reveals safe/mine and updates multiplier/cashout options
+
+Phase 2:
+3) Tower
+- Precompute safe choice per level (e.g., 3 columns)
+- One RNG draw per level: safe[level] = uniformInt(3)
+- Server validates picks step-by-step
+
+4) Plinko
+- For R rows:
+  - RNG provides 1 bit per row (left/right)
+  - finalSlot = number of rights (or equivalent mapping)
+- Payout table stored and versioned
+- Server returns final slot + multiplier; client animates ball accordingly
+
+Phase 3:
+5) Chicken Run (stepwise survival)
+- Treat as “tower but themed”
+- Either:
+  - Precompute crash step, OR
+  - Precompute per-step safe lane among N
+- Reveal step-by-step, cashout anytime
+
+Classic Casino (optional later):
+6) Roulette
+- uniformInt(37) for European (0–36)
+- Map to color/column/dozens
+- Very verifiable
+
+7) Blackjack
+- Use RNG to shuffle deck
+- Server validates all player actions
+- More stateful; do after originals are stable
+
+Reserve/Settle Wallet Flow (Avoid Race Conditions)
+--------------------------------------------------
+On bet placement:
+1) Verify player has balance
+2) Create ledger entry: BET_WAGER (-wager)
+3) Compute outcome
+4) If payout > 0, ledger entry: BET_PAYOUT (+payout)
+5) Insert bet record with full verification payload
+6) Respond to client with result + updated state
+
+Admin credits/debits:
+- Create ADMIN_CREDIT / ADMIN_DEBIT ledger entries
+- Require reason + actor admin ID
+- Never delete; reversals should be separate “reversal” entries if needed
+
+Audit / Provable Display (Central Screen)
+-----------------------------------------
+Provide a dedicated /audit page showing:
+- Current serverSeedHash commitment per user/session
+- Current clientSeed and nonce
+- algoVersion (git commit hash or explicit version string)
+- Recent bets table:
+  - betId, gameId, wager, payout, nonce, serverSeedHash, clientSeed
+  - “Verify” button (recompute outcome)
+- Seed reveal history:
+  - old serverSeedHash
+  - revealed serverSeed
+  - rotation timestamp
+- Optional: integrity indicators (hash-chain OK, DB OK, last backup time)
+
+Minimum Tamper-Evidence (Worth Doing Even in a Lab)
+---------------------------------------------------
+1) Hash-chain ledger entries:
+- entry.hash = SHA256(prev_hash || stable_json(entry_without_hash))
+- Store prev_hash + hash
+- /audit can validate chain
+
+2) Hash-chain bets similarly, or at least include betId->hash mapping.
+
+3) Store algoVersion in each record and show it on /audit.
+
+Frontend Theme Notes (Rainbet-like)
+-----------------------------------
+Goal: mimic Rainbet’s “crypto casino” theme without copying protected assets.
+- Dark background, layered cards, soft glows/neon accents
+- Clear bet panels, multipliers, and “Originals” game tiles
+- Motion/animations for results (Plinko ball drop, Mines reveals, Tower step highlights, roulette, blackjack)
+- Keep UI responsive for kiosk screens (touch-friendly)
+
+
+Build Plan (Practical Order)
+----------------------------
+Step 0: Bootstrap
+- Monorepo or single repo
+- Shared TypeScript types for API payloads and bet verification payloads
+
+Step 1: Auth + Roles
+- Local login for PLAYER and ADMIN/CASHIER
+
+Step 2: Ledger + Admin credit/debit
+- Append-only ledger, admin UI for credits
+- Balance display on /player
+
+Step 3: Provably fair core + Audit verify tool
+- serverSeedHash commitment shown
+- bet verification payload format finalized
+- /audit “Verify Bet” works for Dice
+
+Step 4: Implement Dice end-to-end
+- Use deterministic RNG stream
+- Validate with repeated test runs
+
+Step 5: Add Mines (stateful)
+- Server stores per-round state keyed by roundId
+- Multi-step move endpoint
+
+Step 6: Add Tower, Plinko, Chicken Run
+- Reuse same RNG stream helper
+- Freeze RNG consumption plan and bump algoVersion if changed
+
+Step 7 (optional): Add Roulette, then Blackjack
+
+Suggested “Verification Payload” (Unified)
+------------------------------------------
+For each bet, store/export a JSON payload that is sufficient to replay:
+{
+  betId,
+  userId,
+  gameId,
+  canonicalParams,    // exact canonical string used in RNG message
+  wager,
+  serverSeedHash,
+  clientSeed,
+  nonce,
+  algoVersion,
+  outcome,            // optional to compare with replay
+  payout
+}
+
+On seed reveal, include:
+{
+  serverSeed,
+  serverSeedHash,
+  revealTime
+}
+
+This allows a single verification function to recompute outcomes for every game.
+
+Notes on Safety & Scope
+-----------------------
+- This architecture is intended for a local research/testing lab or play-money demo.
+- You are free to modify or fix this design.
+
+END

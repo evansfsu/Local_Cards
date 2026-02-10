@@ -1,0 +1,79 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = "file:./dev.db"
+}
+
+model User {
+  id           String   @id @default(cuid())
+  username     String   @unique
+  pinHash      String   // PIN for kiosk (simple 4–6 digits hashed)
+  role         String   // PLAYER | ADMIN | CASHIER
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  pfState      ProvablyFairState?
+  ledger       WalletLedger[]
+  bets         Bet[]
+}
+
+model ProvablyFairState {
+  userId             String   @id
+  user               User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  serverSeedHash     String   // commitment shown to player
+  serverSeed         String   // plaintext for lab; can encrypt later
+  clientSeed         String
+  nonce              Int      @default(0)
+  algoVersion        String
+  updatedAt          DateTime @updatedAt
+}
+
+model WalletLedger {
+  id           String   @id @default(cuid())
+  userId       String
+  user         User     @relation(fields: [userId], references: [id])
+  type         String   // ADMIN_CREDIT | ADMIN_DEBIT | BET_WAGER | BET_PAYOUT
+  amount       Int      // in cents or smallest unit
+  reason       String?  // required for admin actions
+  actorAdminId String?
+  prevHash     String?
+  hash         String?
+  createdAt    DateTime @default(now())
+  @@index([userId])
+  @@index([createdAt])
+}
+
+model Bet {
+  id              String   @id @default(cuid())
+  userId          String
+  user            User     @relation(fields: [userId], references: [id])
+  gameId          String
+  wager           Int
+  payout          Int
+  profit          Int
+  paramsJson      String   // canonical
+  resultJson      String
+  serverSeedHash  String
+  clientSeed      String
+  nonce           Int
+  algoVersion     String
+  createdAt       DateTime @default(now())
+  @@index([userId])
+  @@index([createdAt])
+}
+
+model GameRound {
+  id          String   @id @default(cuid())
+  userId      String
+  gameId      String
+  stateJson   String   // game-specific state (e.g. mines positions, revealed)
+  nonce       Int      // bet nonce used for this round
+  serverSeed  String
+  clientSeed  String
+  algoVersion String
+  createdAt   DateTime @default(now())
+  @@unique([userId, gameId])
+  @@index([userId])
+}

@@ -1,0 +1,22 @@
+{
+  "name": "local-cards",
+  "private": true,
+  "description": "Local Rainbet-like casino lab for research (offline, no real gambling)",
+  "scripts": {
+    "dev": "concurrently \"npm run dev:api\" \"npm run dev:web\"",
+    "dev:api": "npm run dev --workspace=api",
+    "dev:web": "npm run dev --workspace=web",
+    "build": "npm run build --workspaces --if-present",
+    "db:generate": "npm run db:generate --workspace=api",
+    "db:push": "npm run db:push --workspace=api",
+    "db:seed": "npm run db:seed --workspace=api",
+    "start": "npm run build --workspace=web && npm run build --workspace=api && npm run start --workspace=api"
+  },
+  "workspaces": [
+    "api",
+    "web"
+  ],
+  "devDependencies": {
+    "concurrently": "^8.2.2"
+  }
+}

@@ -1,0 +1,97 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap');
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  * { box-sizing: border-box; }
+  body {
+    @apply bg-casino-bg text-text-primary antialiased font-sans;
+    min-height: 100vh;
+  }
+  ::-webkit-scrollbar { width: 6px; }
+  ::-webkit-scrollbar-track { @apply bg-casino-bg; }
+  ::-webkit-scrollbar-thumb { @apply bg-casino-border rounded-full; }
+}
+
+@layer components {
+  .card {
+    @apply bg-casino-card border border-casino-border rounded-xl;
+  }
+  .card-hover {
+    @apply card hover:border-accent-cyan/30 hover:shadow-glow transition-all duration-200 cursor-pointer;
+  }
+  .btn {
+    @apply px-4 py-2.5 rounded-lg font-semibold text-sm transition-all duration-200 disabled:opacity-40 disabled:cursor-not-allowed;
+  }
+  .btn-primary {
+    @apply btn bg-accent-cyan text-casino-bg hover:bg-accent-cyan/90 shadow-glow;
+  }
+  .btn-green {
+    @apply btn bg-accent-green text-casino-bg hover:bg-accent-green/90 shadow-glow-green;
+  }
+  .btn-red {
+    @apply btn bg-accent-red text-white hover:bg-accent-red/90 shadow-glow-red;
+  }
+  .btn-ghost {
+    @apply btn bg-casino-card text-text-secondary border border-casino-border hover:bg-casino-hover hover:text-text-primary;
+  }
+  .input {
+    @apply bg-casino-input border border-casino-border rounded-lg px-3 py-2.5 text-text-primary text-sm
+           placeholder-text-muted focus:border-accent-cyan/50 focus:ring-1 focus:ring-accent-cyan/20 outline-none transition;
+  }
+  .label {
+    @apply block text-xs font-medium text-text-secondary mb-1.5 uppercase tracking-wider;
+  }
+  .badge {
+    @apply inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold;
+  }
+  .badge-green { @apply badge bg-accent-green/15 text-accent-green; }
+  .badge-red { @apply badge bg-accent-red/15 text-accent-red; }
+  .badge-cyan { @apply badge bg-accent-cyan/15 text-accent-cyan; }
+}
+
+/* Range slider Rainbet-style */
+input[type="range"] {
+  @apply w-full h-2 rounded-full appearance-none cursor-pointer;
+  background: linear-gradient(to right, #00e676, #ffab00, #ff4757);
+}
+input[type="range"]::-webkit-slider-thumb {
+  @apply appearance-none w-5 h-5 rounded-full bg-white border-2 border-accent-cyan shadow-glow;
+}
+
+/* ── Card deal animation ─────────────────────────────── */
+@keyframes deal-card {
+  0%   { transform: translateY(-160px) scale(0.4) rotate(-8deg); opacity: 0; }
+  60%  { transform: translateY(6px) scale(1.03) rotate(1deg); opacity: 1; }
+  100% { transform: translateY(0) scale(1) rotate(0); opacity: 1; }
+}
+.animate-deal {
+  animation: deal-card 0.45s ease-out both;
+}
+
+/* ── 3D card flip utilities ──────────────────────────── */
+.perspective-600  { perspective: 600px; }
+.preserve-3d      { transform-style: preserve-3d; }
+.backface-hidden  { backface-visibility: hidden; }
+.rotate-y-180     { transform: rotateY(180deg); }
+
+@keyframes flip-card {
+  0%   { transform: rotateY(180deg); }
+  100% { transform: rotateY(0deg); }
+}
+.animate-flip {
+  animation: flip-card 0.6s ease-in-out forwards;
+}
+
+/* ── Roulette wheel ──────────────────────────────────── */
+.wheel-transition {
+  transition: transform 8s cubic-bezier(0.12, 0.45, 0.02, 1);
+}
+
+/* ── Chip pulse ──────────────────────────────────────── */
+@keyframes chip-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(0,230,118,0.4); }
+  50%      { box-shadow: 0 0 0 6px rgba(0,230,118,0); }
+}
+.chip-active { animation: chip-pulse 1.5s infinite; }
