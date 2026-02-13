@@ -20,9 +20,10 @@ async function main() {
   const secret = process.env.SESSION_SECRET || 'local-lab-secret-key-for-research-only-32c';
 
   await fastify.register(cookie);
+  const useSecureCookie = process.env.USE_HTTPS === '1' || process.env.NODE_ENV === 'production';
   await fastify.register(session, {
     secret,
-    cookie: { secure: false, path: '/', maxAge: 24 * 60 * 60 * 1000 },
+    cookie: { secure: useSecureCookie, path: '/', maxAge: 24 * 60 * 60 * 1000 },
     saveUninitialized: false,
   });
 
@@ -36,9 +37,9 @@ async function main() {
   // ─── Static frontend (built output) ──────────────
   const dist = path.join(__dirname, '..', 'web-dist');
   if (fs.existsSync(dist)) {
-    await fastify.register(fastifyStatic, { root: dist, prefix: '/', wildcard: false });
+    await fastify.register(fastifyStatic, { root: dist, prefix: '/', wildcard: false, index: false });
     // SPA fallback — serve index.html for known client routes
-    for (const route of ['/', '/player', '/admin', '/audit', '/login']) {
+    for (const route of ['/', '/player', '/admin', '/audit', '/transparency', '/login']) {
       fastify.get(route, (_, reply) => {
         if (route === '/') return reply.redirect('/player');
         return reply.sendFile('index.html');

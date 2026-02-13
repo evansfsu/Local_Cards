@@ -13,10 +13,18 @@ export default function Admin() {
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState('');
   const [revealedSeed, setRevealedSeed] = useState<{ serverSeed: string; serverSeedHash: string } | null>(null);
+  const [limits, setLimits] = useState<{ id: number; gameId: string; minBet: number; maxBet: number }[]>([]);
+  const [limitEdits, setLimitEdits] = useState<Record<string, { min: string; max: string }>>({});
 
   const load = useCallback(() => {
     api.adminUsers().then((r) => setUsers(r.users)).catch((e) => setError(e.message));
     api.adminLedger().then((r) => setLedger(r.entries.slice(0, 20))).catch(() => {});
+    api.adminLimits().then((r) => {
+      setLimits(r.limits);
+      const edits: Record<string, { min: string; max: string }> = {};
+      r.limits.forEach((l) => { edits[l.gameId] = { min: (l.minBet / 100).toFixed(2), max: (l.maxBet / 100).toFixed(2) }; });
+      setLimitEdits(edits);
+    }).catch(() => {});
   }, []);
 
   useEffect(() => { load(); }, [load]);
@@ -57,9 +65,87 @@ export default function Admin() {
     setLoading(false);
   };
 
+  const getEditForGame = (gameId: string) => {
+    const limit = limits.find((l) => l.gameId === gameId);
+    const defaultMin = ((limit?.minBet ?? 50) / 100).toFixed(2);
+    const defaultMax = ((limit?.maxBet ?? 10000) / 100).toFixed(2);
+    return limitEdits[gameId] ?? { min: defaultMin, max: defaultMax };
+  };
+
+  const saveLimit = async (gameId: string) => {
+    const ed = getEditForGame(gameId);
+    const minCents = Math.max(0, Math.round(parseFloat(ed.min || '0') * 100));
+    const maxCents = Math.max(minCents, Math.round(parseFloat(ed.max || '0') * 100));
+    setLoading(true); setMessage('');
+    try {
+      const res = await api.adminSetLimit(gameId, minCents, maxCents);
+      setMessage(`Limits for ${gameId} updated.`);
+      if (res.limit) {
+        const L = res.limit;
+        setLimits((prev) => {
+          const next = prev.filter((l) => l.gameId !== L.gameId);
+          next.push({ id: 0, gameId: L.gameId, minBet: L.minBet, maxBet: L.maxBet });
+          return next.sort((a, b) => a.gameId.localeCompare(b.gameId));
+        });
+        setLimitEdits((prev) => ({
+          ...prev,
+          [gameId]: { min: (L.minBet / 100).toFixed(2), max: (L.maxBet / 100).toFixed(2) },
+        }));
+      }
+      load();
+    } catch (e) { setMessage(`Error: ${(e as Error).message}`); }
+    setLoading(false);
+  };
+
+  const GAME_IDS = ['dice', 'mines', 'roulette', 'blackjack'];
+
   return (
     <div className="space-y-6 max-w-5xl mx-auto">
       <h1 className="text-xl font-bold text-text-primary">Admin / Cashier Panel</h1>
+
+      {/* ── Game bet limits ───────────────────────────────── */}
+      <div className="card overflow-hidden">
+        <div className="px-5 py-3 border-b border-casino-border">
+          <h2 className="text-sm font-semibold text-text-secondary uppercase tracking-wider">Game bet limits</h2>
+          <p className="text-xs text-text-muted mt-0.5">Min/max wager per game (in $). Leave empty to use defaults; set both to enforce.</p>
+        </div>
+        <div className="p-5">
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            {GAME_IDS.map((gameId) => {
+              const ed = getEditForGame(gameId);
+              return (
+                <div key={gameId} className="bg-casino-input/30 rounded-lg p-4 border border-casino-border">
+                  <p className="text-sm font-semibold text-text-primary capitalize mb-3">{gameId}</p>
+                  <div className="space-y-2">
+                    <div>
+                      <label className="text-[10px] text-text-muted uppercase">Min ($)</label>
+                      <input type="text" className="input w-full text-sm" value={ed.min}
+                        onChange={(e) => setLimitEdits((prev) => {
+                          const limit = limits.find((l) => l.gameId === gameId);
+                          const base = prev[gameId] ?? { min: ((limit?.minBet ?? 50) / 100).toFixed(2), max: ((limit?.maxBet ?? 10000) / 100).toFixed(2) };
+                          return { ...prev, [gameId]: { ...base, min: e.target.value } };
+                        })} />
+                    </div>
+                    <div>
+                      <label className="text-[10px] text-text-muted uppercase">Max ($)</label>
+                      <input type="text" className="input w-full text-sm" value={ed.max}
+                        onChange={(e) => setLimitEdits((prev) => {
+                          const limit = limits.find((l) => l.gameId === gameId);
+                          const base = prev[gameId] ?? { min: ((limit?.minBet ?? 50) / 100).toFixed(2), max: ((limit?.maxBet ?? 10000) / 100).toFixed(2) };
+                          return { ...prev, [gameId]: { ...base, max: e.target.value } };
+                        })} />
+                    </div>
+                    <button type="button" onClick={() => saveLimit(gameId)} disabled={loading}
+                      className="btn-primary w-full text-xs py-1.5">
+                      Save
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </div>
 
       {/* ── Users table ──────────────────────────────────── */}
       <div className="card overflow-hidden">

@@ -7,6 +7,7 @@ import Login from './Login';
 import Player from './Player';
 import Admin from './Admin';
 import Audit from './Audit';
+import Transparency from './Transparency';
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
@@ -18,6 +19,7 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
           <Route path="player" element={<Player />} />
           <Route path="admin" element={<Admin />} />
           <Route path="audit" element={<Audit />} />
+          <Route path="transparency" element={<Transparency />} />
         </Route>
       </Routes>
     </BrowserRouter>

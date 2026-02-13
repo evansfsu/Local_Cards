@@ -178,10 +178,16 @@ type BlackjackState = {
   hand2Doubled: boolean; activeHand: number;
   // Insurance
   insuranceBet: number; insuranceAvailable: boolean; insuranceDecided: boolean;
+  // Dealer BJ before player acted — require "See result" to finish
+  immediateDealerBlackjack?: boolean;
 };
 
 export default async function betRoutes(fastify: FastifyInstance) {
   fastify.addHook('preHandler', requireAuth());
+
+  // Default limits (cents) when no row in DB — always enforce
+  const DEFAULT_MIN_CENTS = 50;
+  const DEFAULT_MAX_CENTS = 10000;
 
   // ─── Place a new bet ──────────────────────────────────────────────
   fastify.post<{
@@ -189,14 +195,24 @@ export default async function betRoutes(fastify: FastifyInstance) {
   }>('/api/bet', async (req, reply) => {
     const user = getSessionUser(req);
     if (!user) return reply.status(401).send({ error: 'Not authenticated' });
-    const { gameId, wager, params = {} } = req.body ?? {};
-    if (!gameId || wager == null || wager <= 0) {
-      return reply.status(400).send({ error: 'gameId and positive wager required' });
+    const body = req.body ?? {};
+    const gameId = typeof body.gameId === 'string' ? body.gameId : '';
+    const wagerRaw = body.wager;
+    const wager = Math.max(1, Math.floor(Number(wagerRaw) || 0));
+    const params = body.params ?? {};
+    if (!gameId || wager <= 0) {
+      return reply.status(400).send({ error: 'gameId and positive wager (cents) required' });
     }
 
     return withUserLock(user.id, async () => {
       const balance = await getBalance(prisma, user.id);
       if (balance < wager) return reply.status(400).send({ error: 'Insufficient balance' });
+
+      const limitRow = await prisma.gameLimit.findUnique({ where: { gameId } });
+      const minBet = limitRow?.minBet ?? DEFAULT_MIN_CENTS;
+      const maxBet = limitRow?.maxBet ?? DEFAULT_MAX_CENTS;
+      if (wager < minBet) return reply.status(400).send({ error: `Minimum bet is $${(minBet / 100).toFixed(2)}` });
+      if (wager > maxBet) return reply.status(400).send({ error: `Maximum bet is $${(maxBet / 100).toFixed(2)}` });
 
       const pf = await prisma.provablyFairState.findUnique({ where: { userId: user.id } });
       if (!pf) return reply.status(500).send({ error: 'Provably fair state not initialized' });
@@ -340,9 +356,9 @@ export default async function betRoutes(fastify: FastifyInstance) {
           };
         }
 
-        // Immediate blackjack(s)
+        // Player blackjack — resolve immediately
         const dBJ = isBlackjack(dealerCards);
-        if (pBJ || dBJ) {
+        if (pBJ) {
           const { outcome, multiplier } = resolveHand(playerCards, dealerCards);
           state.finished = true; state.outcome = outcome;
           const payout = Math.floor(wager * multiplier);
@@ -360,6 +376,21 @@ export default async function betRoutes(fastify: FastifyInstance) {
             gameId: 'blackjack', roundStarted: true, finished: true,
             outcome, multiplier, payout, playerCards, dealerCards,
             playerTotal: handTotal(playerCards), dealerTotal: handTotal(dealerCards), balance: newBalance,
+          };
+        }
+        // Dealer blackjack — require player to click "See result" before resolving
+        if (dBJ) {
+          state.immediateDealerBlackjack = true;
+          state.outcome = 'lose';
+          await prisma.gameRound.create({
+            data: { userId: user.id, gameId: 'blackjack', stateJson: JSON.stringify(state), nonce, serverSeed: seed, clientSeed, algoVersion },
+          });
+          const newBalance = await getBalance(prisma, user.id);
+          return {
+            gameId: 'blackjack', roundStarted: true, finished: false,
+            playerCards, dealerCards: [dealerCards[0], { rank: '?', suit: '?', value: 0 }],
+            playerTotal: handTotal(playerCards), dealerShowing: handTotal([dealerCards[0]]),
+            immediateDealerBlackjack: true, canSplit: false, insuranceAvailable: false, balance: newBalance,
           };
         }
 
@@ -474,6 +505,37 @@ export default async function betRoutes(fastify: FastifyInstance) {
           await prisma.gameRound.update({ where: { userId_gameId: { userId: user.id, gameId: 'blackjack' } }, data: { stateJson: JSON.stringify(state) } });
           return finishBlackjack(user.id);
         };
+
+        // ─── Reveal dealer blackjack (player had no chance to act) ─────
+        if (action === 'reveal_dealer_bj') {
+          if (!state.immediateDealerBlackjack) {
+            return reply.status(400).send({ error: 'Not waiting for dealer blackjack reveal' });
+          }
+          const outcome = 'lose';
+          const multiplier = 0;
+          const payout = 0;
+          await prisma.bet.create({
+            data: {
+              userId: user.id, gameId: 'blackjack', wager: state.wager, payout, profit: -state.wager,
+              paramsJson: canonicalString({ decks: state.decks }),
+              resultJson: JSON.stringify({
+                playerCards: state.playerCards, dealerCards: state.dealerCards,
+                playerTotal: handTotal(state.playerCards), dealerTotal: handTotal(state.dealerCards),
+                outcome, multiplier,
+              }),
+              serverSeedHash: serverSeedHash(round.serverSeed), clientSeed: round.clientSeed,
+              nonce: round.nonce, algoVersion: round.algoVersion,
+            },
+          });
+          await prisma.gameRound.delete({ where: { userId_gameId: { userId: user.id, gameId: 'blackjack' } } });
+          const bal = await getBalance(prisma, user.id);
+          return {
+            action: 'reveal_dealer_bj', finished: true, outcome, multiplier, payout,
+            playerCards: state.playerCards, dealerCards: state.dealerCards,
+            playerTotal: handTotal(state.playerCards), dealerTotal: handTotal(state.dealerCards),
+            balance: bal,
+          };
+        }
 
         // ─── Insurance / No Insurance ─────────────────────────
         if (action === 'insurance' || action === 'no_insurance') {

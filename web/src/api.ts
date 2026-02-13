@@ -6,7 +6,15 @@ async function req<T>(path: string, options?: RequestInit): Promise<T> {
   });
   const text = await res.text();
   if (!res.ok) {
-    const msg = text ? (JSON.parse(text).error ?? text) : res.statusText;
+    let msg = res.statusText;
+    if (text) {
+      try {
+        const j = JSON.parse(text);
+        msg = (j && typeof j.error === 'string') ? j.error : text;
+      } catch {
+        msg = text;
+      }
+    }
     throw new Error(msg);
   }
   return text ? JSON.parse(text) : ({} as T);
@@ -61,6 +69,9 @@ export type BetRow = {
   serverSeedHash: string; clientSeed: string; nonce: number; algoVersion: string;
   canonicalParams: string; resultJson: string; createdAt?: string;
 };
+export type LedgerEntry = {
+  id: string; type: string; amount: number; reason: string | null; createdAt: string;
+};
 export type AdminUser = { id: string; username: string; role: string; balance: number };
 
 export const api = {
@@ -95,6 +106,7 @@ export const api = {
       playerTotal?: number; dealerShowing?: number; dealerTotal?: number;
       outcome?: string; multiplier?: number; payout?: number;
       canSplit?: boolean; insuranceAvailable?: boolean;
+      immediateDealerBlackjack?: boolean;
     }>('/api/bet', { method: 'POST', body: JSON.stringify({ gameId, wager, params }) }),
 
   gameMove: (gameId: string, tileIndex?: number, cashout?: boolean, action?: string) =>
@@ -117,10 +129,54 @@ export const api = {
     req<{ revealed: { serverSeed: string; serverSeedHash: string }; ok: boolean }>('/api/admin/seed/rotate', { method: 'POST', body: JSON.stringify({ userId }) }),
   adminLedger: (userId?: string) =>
     req<{ entries: { id: string; userId: string; type: string; amount: number; reason: string | null; createdAt: string }[] }>('/api/admin/ledger' + (userId ? `?userId=${userId}` : '')),
+  adminLimits: () =>
+    req<{ limits: { id: number; gameId: string; minBet: number; maxBet: number }[] }>('/api/admin/limits'),
+  adminSetLimit: (gameId: string, minBet: number, maxBet: number) =>
+    req<{ ok: boolean; limit: { gameId: string; minBet: number; maxBet: number } }>('/api/admin/limits', { method: 'POST', body: JSON.stringify({ gameId, minBet, maxBet }) }),
 
   // Audit
-  auditFeed: () =>
-    req<{ bets: BetRow[] }>('/api/audit/feed'),
+  auditFeed: (params?: { limit?: number; gameId?: string }) => {
+    const q = new URLSearchParams();
+    if (params?.limit != null) q.set('limit', String(params.limit));
+    if (params?.gameId) q.set('gameId', params.gameId);
+    return req<{ bets: BetRow[] }>('/api/audit/feed' + (q.toString() ? '?' + q.toString() : ''));
+  },
+  auditMyBets: (params?: { limit?: number; gameId?: string }) => {
+    const q = new URLSearchParams();
+    if (params?.limit != null) q.set('limit', String(params.limit));
+    if (params?.gameId) q.set('gameId', params.gameId);
+    return req<{ bets: BetRow[] }>('/api/audit/my-bets' + (q.toString() ? '?' + q.toString() : ''));
+  },
   auditVerify: (p: { gameId: string; serverSeed: string; clientSeed: string; nonce: number; canonicalParams: string; algoVersion?: string }) =>
     req<{ recomputed: unknown; serverSeedHash: string }>('/api/audit/verify', { method: 'POST', body: JSON.stringify(p) }),
+  auditStats: (params?: { gameId?: string; since?: string }) => {
+    const q = new URLSearchParams();
+    if (params?.gameId) q.set('gameId', params.gameId);
+    if (params?.since) q.set('since', params.since);
+    return req<{
+      totalBets: number; totalWagered: number; totalPaidOut: number; rtpPct: number;
+      rtpByGame: Record<string, { bets: number; wagered: number; paidOut: number; rtpPct: number }>;
+      hashChainTip: { hash: string | null; prevHash: string | null; id: string; createdAt: string } | null;
+    }>('/api/audit/stats' + (q.toString() ? '?' + q.toString() : ''));
+  },
+  auditTestVectors: () =>
+    req<{
+      algoVersion: string;
+      vectors: Array<{
+        gameId: string;
+        serverSeed: string;
+        clientSeed: string;
+        nonce: number;
+        canonicalParams: string;
+        expectedOutcome: unknown;
+      }>;
+    }>('/api/audit/test-vectors'),
+
+  // Player (ledger = transaction history)
+  playerLedger: (limit?: number) =>
+    req<{ entries: { id: string; type: string; amount: number; reason: string | null; createdAt: string }[] }>('/api/player/ledger' + (limit != null ? `?limit=${limit}` : '')),
+
+  // Public: game bet limits (for display)
+  getLimits: () =>
+    req<{ limits: { gameId: string; minBet: number; maxBet: number }[] }>('/api/limits'),
 };

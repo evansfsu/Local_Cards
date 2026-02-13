@@ -17,7 +17,8 @@ export default async function authRoutes(fastify: FastifyInstance) {
   });
 
   fastify.post('/api/logout', async (req, reply) => {
-    req.session.destroy();
+    if (req.session) req.session.destroy();
+    reply.clearCookie('sessionId', { path: '/' });
     return { ok: true };
   });
 

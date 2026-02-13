@@ -91,4 +91,38 @@ export default async function adminRoutes(fastify: FastifyInstance) {
     });
     return { bets };
   });
+
+  /** Game bet limits — get all */
+  fastify.get('/api/admin/limits', async (_req, reply) => {
+    const limits = await prisma.gameLimit.findMany({ orderBy: { gameId: 'asc' } });
+    return { limits };
+  });
+
+  /** Game bet limits — set one (upsert). Body: gameId, minBet (cents), maxBet (cents). */
+  fastify.post<{
+    Body: { gameId: string; minBet: number; maxBet: number };
+  }>('/api/admin/limits', {
+    schema: {
+      body: {
+        type: 'object',
+        required: ['gameId', 'minBet', 'maxBet'],
+        properties: {
+          gameId: { type: 'string', enum: ['dice', 'mines', 'roulette', 'blackjack'] },
+          minBet: { type: 'number' },
+          maxBet: { type: 'number' },
+        },
+      },
+    },
+  }, async (req, reply) => {
+    const body = req.body;
+    const gameId = body.gameId;
+    const min = Math.max(0, Math.floor(Number(body.minBet) ?? 0));
+    const max = Math.max(min, Math.floor(Number(body.maxBet) ?? 0));
+    const row = await prisma.gameLimit.upsert({
+      where: { gameId },
+      update: { minBet: min, maxBet: max },
+      create: { gameId, minBet: min, maxBet: max },
+    });
+    return { ok: true, limit: { gameId: row.gameId, minBet: row.minBet, maxBet: row.maxBet } };
+  });
 }

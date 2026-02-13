@@ -77,3 +77,10 @@ model GameRound {
   @@unique([userId, gameId])
   @@index([userId])
 }
+
+model GameLimit {
+  id       Int    @id @default(autoincrement())
+  gameId   String @unique // dice | mines | roulette | blackjack
+  minBet   Int    // cents
+  maxBet   Int    // cents
+}

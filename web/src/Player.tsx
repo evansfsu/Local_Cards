@@ -3,23 +3,50 @@ import { useSearchParams } from 'react-router-dom';
 import { api, type PlayerState, type BlackjackCard, type RouletteBetResult } from './api';
 import { useAuth } from './Layout';
 
+type GameLimit = { gameId: string; minBet: number; maxBet: number };
+
+const DEFAULT_LIMITS: GameLimit[] = [
+  { gameId: 'dice', minBet: 50, maxBet: 10000 },
+  { gameId: 'mines', minBet: 50, maxBet: 10000 },
+  { gameId: 'roulette', minBet: 50, maxBet: 10000 },
+  { gameId: 'blackjack', minBet: 50, maxBet: 10000 },
+];
+
 export default function Player() {
   const { user, reload } = useAuth();
   const [state, setState] = useState<PlayerState | null>(null);
+  const [limits, setLimits] = useState<GameLimit[]>([]);
   const [error, setError] = useState('');
   const [searchParams, setSearchParams] = useSearchParams();
-  const game = searchParams.get('game') ?? 'dice';
+  const gameParam = searchParams.get('game');
+  const game = (gameParam === 'dice' || gameParam === 'mines' || gameParam === 'roulette' || gameParam === 'blackjack')
+    ? gameParam : 'dice';
 
-  const load = () => {
+  const load = useCallback(() => {
     api.playerState().then(setState).catch((e) => setError(e.message));
+    api.getLimits().then((r) => setLimits(r.limits?.length ? r.limits : [])).catch(() => setLimits([]));
     reload();
-  };
+  }, [reload]);
 
-  useEffect(() => { load(); }, []); // eslint-disable-line
+  useEffect(() => { load(); }, [load]);
+
+  // Refetch limits when window gains focus (e.g. after admin changed limits in another tab)
+  useEffect(() => {
+    const onFocus = () => {
+      api.getLimits().then((r) => r.limits?.length && setLimits(r.limits)).catch(() => {});
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, []);
 
   if (!user) return <NeedLogin />;
   if (error && !state) return <div className="text-accent-red">Error: {error} — <a href="/login" className="text-accent-cyan hover:underline">Login</a></div>;
   if (!state) return <Loading />;
+
+  const limitsByGame = (limits.length > 0 ? limits : DEFAULT_LIMITS).reduce(
+    (acc, l) => { acc[l.gameId] = l; return acc; },
+    {} as Record<string, GameLimit>
+  );
 
   return (
     <div className="space-y-6 max-w-4xl mx-auto">
@@ -56,10 +83,10 @@ export default function Player() {
       </div>
 
       {/* ── Game Panel ───────────────────────────────────────── */}
-      {game === 'dice' && <DiceGame balance={state.balance} onUpdate={load} />}
-      {game === 'mines' && <MinesGame balance={state.balance} onUpdate={load} />}
-      {game === 'roulette' && <RouletteGame balance={state.balance} onUpdate={load} />}
-      {game === 'blackjack' && <BlackjackGame balance={state.balance} onUpdate={load} />}
+      {game === 'dice' && <DiceGame balance={state.balance} onUpdate={load} limit={limitsByGame.dice} />}
+      {game === 'mines' && <MinesGame balance={state.balance} onUpdate={load} limit={limitsByGame.mines} />}
+      {game === 'roulette' && <RouletteGame balance={state.balance} onUpdate={load} limit={limitsByGame.roulette} />}
+      {game === 'blackjack' && <BlackjackGame balance={state.balance} onUpdate={load} limit={limitsByGame.blackjack} />}
     </div>
   );
 }
@@ -67,7 +94,18 @@ export default function Player() {
 /* ══════════════════════════════════════════════════════════════════════
    DICE GAME  (unchanged from prior)
    ═════════════════════════════════════════════════════════════════════ */
-function DiceGame({ balance, onUpdate }: { balance: number; onUpdate: () => void }) {
+function LimitDisplay({ limit }: { limit?: GameLimit }) {
+  if (!limit) return null;
+  return (
+    <div className="px-6 pt-3 pb-0">
+      <p className="text-[10px] text-text-muted uppercase tracking-wider">
+        Bet limit: ${(limit.minBet / 100).toFixed(2)} – ${(limit.maxBet / 100).toFixed(2)}
+      </p>
+    </div>
+  );
+}
+
+function DiceGame({ balance, onUpdate, limit }: { balance: number; onUpdate: () => void; limit?: GameLimit }) {
   const [target, setTarget] = useState(50);
   const [over, setOver] = useState(true);
   const [wagerStr, setWagerStr] = useState('1.00');
@@ -81,6 +119,9 @@ function DiceGame({ balance, onUpdate }: { balance: number; onUpdate: () => void
   const wagerCents = Math.max(1, Math.round(parseFloat(wagerStr || '0') * 100));
   const winChance = over ? (100 - target) / 100 : target / 100;
   const multiplier = winChance > 0 ? 0.99 / winChance : 0;
+  const minCents = limit?.minBet ?? 50;
+  const maxCents = limit?.maxBet ?? 10000;
+  const wagerInRange = wagerCents >= minCents && wagerCents <= maxCents;
 
   const roll = async () => {
     if (lockRef.current) return;
@@ -104,6 +145,7 @@ function DiceGame({ balance, onUpdate }: { balance: number; onUpdate: () => void
 
   return (
     <div className="card overflow-hidden">
+      <LimitDisplay limit={limit} />
       <div className="relative h-40 bg-gradient-to-b from-casino-input to-casino-card flex items-center justify-center">
         {result ? (
           <div className={`text-center animate-slide-up ${result.win ? 'text-accent-green' : 'text-accent-red'}`}>
@@ -183,7 +225,12 @@ function DiceGame({ balance, onUpdate }: { balance: number; onUpdate: () => void
           <button type="button" className="btn-ghost text-xs" onClick={() => setWagerStr((balance / 100).toFixed(2))}>Max</button>
           <button type="button" className="btn-ghost text-xs" onClick={() => setWagerStr('0.00')}>Clear</button>
         </div>
-        <button type="button" onClick={roll} disabled={loading || balance < wagerCents}
+        {!wagerInRange && (
+          <p className="text-accent-red text-xs">
+            {wagerCents < minCents ? `Minimum bet $${(minCents / 100).toFixed(2)}` : `Maximum bet $${(maxCents / 100).toFixed(2)}`}
+          </p>
+        )}
+        <button type="button" onClick={roll} disabled={loading || balance < wagerCents || !wagerInRange}
           className="btn-primary w-full py-3 text-base">
           {loading ? 'Rolling...' : `Roll ${over ? 'Over' : 'Under'} ${target}`}
         </button>
@@ -202,13 +249,16 @@ type MinesRound = {
   finished: boolean; won: boolean | null;
 };
 
-function MinesGame({ balance, onUpdate }: { balance: number; onUpdate: () => void }) {
+function MinesGame({ balance, onUpdate, limit }: { balance: number; onUpdate: () => void; limit?: GameLimit }) {
   const [gridSide, setGridSide] = useState(5);
   const [mineCount, setMineCount] = useState(3);
   const [wagerStr, setWagerStr] = useState('1.00');
   const [loading, setLoading] = useState(false);
   const [round, setRound] = useState<MinesRound | null>(null);
   const wagerCents = Math.max(1, Math.round(parseFloat(wagerStr || '0') * 100));
+  const minCents = limit?.minBet ?? 50;
+  const maxCents = limit?.maxBet ?? 10000;
+  const wagerInRange = wagerCents >= minCents && wagerCents <= maxCents;
   const totalTiles = gridSide * gridSide;
   const displayGrid = round?.gridSide ?? gridSide;
   const displayTiles = displayGrid * displayGrid;
@@ -264,6 +314,7 @@ function MinesGame({ balance, onUpdate }: { balance: number; onUpdate: () => voi
 
   return (
     <div className="card overflow-hidden">
+      <LimitDisplay limit={limit} />
       {/* Status bar */}
       <div className={`px-6 py-3 flex items-center justify-between text-sm font-semibold border-b
         ${round?.won===true?'bg-accent-green/10 border-accent-green/20':round?.won===false?'bg-accent-red/10 border-accent-red/20':'bg-casino-input border-casino-border'}`}>
@@ -319,8 +370,15 @@ function MinesGame({ balance, onUpdate }: { balance: number; onUpdate: () => voi
         ) : isFinished ? (
           <button type="button" onClick={newRound} className="btn-primary w-full py-3 text-base">New Round</button>
         ) : (
-          <button type="button" onClick={start} disabled={loading||balance<wagerCents}
-            className="btn-primary w-full py-3 text-base">{loading?'...':'Start'}</button>
+          <>
+            {!wagerInRange && (
+              <p className="text-accent-red text-xs">
+                {wagerCents < minCents ? `Minimum bet $${(minCents / 100).toFixed(2)}` : `Maximum bet $${(maxCents / 100).toFixed(2)}`}
+              </p>
+            )}
+            <button type="button" onClick={start} disabled={loading||balance<wagerCents||!wagerInRange}
+              className="btn-primary w-full py-3 text-base">{loading?'...':'Start'}</button>
+          </>
         )}
       </div>
     </div>
@@ -442,7 +500,7 @@ function betKey(type: RouletteBetType, num?: number) {
   return type === 'straight' ? `s${num}` : type;
 }
 
-function RouletteGame({ balance, onUpdate }: { balance: number; onUpdate: () => void }) {
+function RouletteGame({ balance, onUpdate, limit }: { balance: number; onUpdate: () => void; limit?: GameLimit }) {
   const [chipValue, setChipValue] = useState(1);
   const [placedBets, setPlacedBets] = useState<Map<string, PlacedBet>>(new Map());
   const [loading, setLoading] = useState(false);
@@ -454,6 +512,9 @@ function RouletteGame({ balance, onUpdate }: { balance: number; onUpdate: () => 
   const lockRef = useRef(false);
 
   const totalWager = Array.from(placedBets.values()).reduce((s, b) => s + Math.round(b.amount * 100), 0);
+  const minCents = limit?.minBet ?? 50;
+  const maxCents = limit?.maxBet ?? 10000;
+  const totalWagerInRange = totalWager >= minCents && totalWager <= maxCents;
 
   const placeBet = (type: RouletteBetType, num?: number) => {
     if (spinning) return;
@@ -538,6 +599,7 @@ function RouletteGame({ balance, onUpdate }: { balance: number; onUpdate: () => 
 
   return (
     <div className="card overflow-hidden">
+      <LimitDisplay limit={limit} />
       {/* Wheel — top center, always visible */}
       <div className="relative bg-gradient-to-b from-emerald-950 via-emerald-900 to-casino-card py-4 px-4">
         <RouletteWheel spinning={spinning} resultNum={resultData?.number ?? null} showResult={showResult} onDone={onWheelDone} />
@@ -661,8 +723,13 @@ function RouletteGame({ balance, onUpdate }: { balance: number; onUpdate: () => 
             <span className="text-accent-cyan font-bold text-sm">${(totalWager / 100).toFixed(2)}</span>
           </div>
         </div>
+        {placedBets.size > 0 && !totalWagerInRange && (
+          <p className="text-accent-red text-xs">
+            {totalWager < minCents ? `Minimum total bet $${(minCents / 100).toFixed(2)}` : `Maximum total bet $${(maxCents / 100).toFixed(2)}`}
+          </p>
+        )}
         <button type="button" onClick={spin}
-          disabled={loading || spinning || placedBets.size === 0 || balance < totalWager}
+          disabled={loading || spinning || placedBets.size === 0 || balance < totalWager || !totalWagerInRange}
           className="btn-primary w-full py-2.5">
           {spinning ? 'Spinning...' : loading ? '...' : `Spin — $${(totalWager / 100).toFixed(2)}`}
         </button>
@@ -756,9 +823,11 @@ type BJRound = {
   // Insurance
   insuranceAvailable?: boolean;
   canSplit?: boolean;
+  // Dealer had blackjack before player could act — show "See result" to reveal
+  immediateDealerBlackjack?: boolean;
 };
 
-function BlackjackGame({ balance, onUpdate }: { balance: number; onUpdate: () => void }) {
+function BlackjackGame({ balance, onUpdate, limit }: { balance: number; onUpdate: () => void; limit?: GameLimit }) {
   const [wagerCents, setWagerCents] = useState(500);
   const [loading, setLoading] = useState(false);
   const [round, setRound] = useState<BJRound | null>(null);
@@ -767,6 +836,9 @@ function BlackjackGame({ balance, onUpdate }: { balance: number; onUpdate: () =>
   const [showOutcome, setShowOutcome] = useState(false);
   const [dealerDrawCount, setDealerDrawCount] = useState(0); // cards beyond initial 2 to show
   const prevCardCountRef = useRef({ player: 0, dealer: 0 });
+  const minCents = limit?.minBet ?? 50;
+  const maxCents = limit?.maxBet ?? 10000;
+  const wagerInRange = wagerCents >= minCents && wagerCents <= maxCents;
 
   const addChip = (val: number) => {
     if (round && !round.finished) return;
@@ -837,12 +909,16 @@ function BlackjackGame({ balance, onUpdate }: { balance: number; onUpdate: () =>
         wager: wagerCents,
         canSplit: res.canSplit,
         insuranceAvailable: res.insuranceAvailable,
+        immediateDealerBlackjack: res.immediateDealerBlackjack,
       };
       setRound(newRound);
       if (newRound.finished) {
-        // Blackjack — cards dealt with staggered delays totaling ~1.35s, then flip
+        // Player blackjack — cards dealt with staggered delays, then flip
         setTimeout(() => setDealerRevealed(true), 1800);
         setTimeout(() => { setShowOutcome(true); setDealingPhase(false); }, 2500);
+      } else if (newRound.immediateDealerBlackjack) {
+        // Dealer has blackjack; player must click "See result" to reveal
+        setTimeout(() => setDealingPhase(false), 1800);
       } else {
         setTimeout(() => setDealingPhase(false), 1800);
       }
@@ -851,14 +927,15 @@ function BlackjackGame({ balance, onUpdate }: { balance: number; onUpdate: () =>
     setLoading(false);
   };
 
-  const doAction = useCallback(async (action: 'hit' | 'stand' | 'double' | 'split' | 'insurance' | 'no_insurance') => {
+  const doAction = useCallback(async (action: 'hit' | 'stand' | 'double' | 'split' | 'insurance' | 'no_insurance' | 'reveal_dealer_bj') => {
     if (!round || round.finished || loading || dealingPhase) return;
+    if (action === 'reveal_dealer_bj' && !round.immediateDealerBlackjack) return;
     setLoading(true);
     try {
       const res = await api.gameMove('blackjack', undefined, undefined, action);
       setRound(r => {
         if (!r) return r;
-        prevCardCountRef.current = { player: r.playerCards.length, dealer: r.dealerCards.length };
+        prevCardCountRef.current = { player: r.playerCards.length, dealer: r.dealerCards?.length ?? 0 };
         return {
           ...r,
           playerCards: res.playerCards ?? r.playerCards,
@@ -879,13 +956,20 @@ function BlackjackGame({ balance, onUpdate }: { balance: number; onUpdate: () =>
           activeHand: res.activeHand ?? r.activeHand,
           canSplit: res.canSplit ?? (res.finished ? false : r.canSplit),
           insuranceAvailable: res.insuranceAvailable ?? (res.finished ? false : (action === 'insurance' || action === 'no_insurance' ? false : r.insuranceAvailable)),
+          immediateDealerBlackjack: res.finished ? false : r.immediateDealerBlackjack,
         };
       });
       if (res.finished) {
-        setDealerDrawCount(0); // reset so staged reveal starts fresh
-        const totalDC = (res.dealerCards?.length ?? round.dealerCards.length);
-        const prevDC = prevCardCountRef.current.dealer;
-        scheduleReveal(totalDC, prevDC);
+        setDealerDrawCount(0);
+        if (action === 'reveal_dealer_bj') {
+          // Flip hole card then show outcome
+          setTimeout(() => setDealerRevealed(true), 400);
+          setTimeout(() => { setShowOutcome(true); setDealingPhase(false); }, 1200);
+        } else {
+          const totalDC = (res.dealerCards?.length ?? round.dealerCards.length);
+          const prevDC = prevCardCountRef.current.dealer;
+          scheduleReveal(totalDC, prevDC);
+        }
       }
       onUpdate();
     } catch { /* ignore */ }
@@ -915,12 +999,13 @@ function BlackjackGame({ balance, onUpdate }: { balance: number; onUpdate: () =>
 
   const inPlay = round && !round.finished;
   const isFinished = round?.finished;
-  const canDeal = !inPlay && wagerCents > 0 && balance >= wagerCents && !loading;
-  const canAct = inPlay && !loading && !dealingPhase && !round?.insuranceAvailable;
+  const canDeal = !inPlay && wagerCents > 0 && balance >= wagerCents && !loading && wagerInRange;
+  const canAct = inPlay && !loading && !dealingPhase && !round?.insuranceAvailable && !round?.immediateDealerBlackjack;
   const canSplit = canAct && !!round?.canSplit && !round?.isSplit && balance >= round.wager;
 
   return (
     <div className="card overflow-hidden">
+      <LimitDisplay limit={limit} />
       {/* ── Felt table — always visible ──────────────────────── */}
       <div className="relative bg-gradient-to-b from-emerald-900 via-emerald-800 to-emerald-900 border-t-4 border-amber-700/40 rounded-t-[2rem] overflow-hidden"
         style={{ minHeight: 340 }}>
@@ -974,6 +1059,17 @@ function BlackjackGame({ balance, onUpdate }: { balance: number; onUpdate: () =>
             </div>
           )}
         </div>
+
+        {/* Dealer blackjack — player must click to reveal */}
+        {round?.immediateDealerBlackjack && !round.finished && !dealingPhase && (
+          <div className="relative z-10 flex items-center justify-center gap-3 pb-3">
+            <span className="text-amber-400 text-sm font-semibold">Dealer may have Blackjack</span>
+            <button type="button" onClick={() => doAction('reveal_dealer_bj')} disabled={loading}
+              className="px-4 py-2 text-sm font-bold rounded-lg bg-accent-cyan/20 border border-accent-cyan/50 text-accent-cyan hover:bg-accent-cyan/30 transition disabled:opacity-30">
+              See result
+            </button>
+          </div>
+        )}
 
         {/* Insurance prompt */}
         {round?.insuranceAvailable && !round.finished && !dealingPhase && (
@@ -1056,7 +1152,11 @@ function BlackjackGame({ balance, onUpdate }: { balance: number; onUpdate: () =>
             </button>
           </div>
         </div>
-
+        {!inPlay && wagerCents > 0 && !wagerInRange && (
+          <p className="text-accent-red text-xs text-center">
+            {wagerCents < minCents ? `Minimum bet $${(minCents / 100).toFixed(2)}` : `Maximum bet $${(maxCents / 100).toFixed(2)}`}
+          </p>
+        )}
         {/* Row 2: actions */}
         <div className="flex gap-2">
           <button type="button" onClick={deal} disabled={!canDeal}

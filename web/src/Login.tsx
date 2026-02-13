@@ -1,21 +1,22 @@
 import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
 import { api } from './api';
+import { useAuth } from './Layout';
 
 export default function Login() {
+  const { loginSuccess } = useAuth();
   const [username, setUsername] = useState('');
   const [pin, setPin] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
-  const navigate = useNavigate();
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     setLoading(true);
     try {
-      await api.login(username.trim(), pin);
-      navigate('/player');
+      const res = await api.login(username.trim(), pin);
+      await loginSuccess(res.user);
+      // Layout effect will redirect when user is set (avoids staying on login page)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Login failed');
     }

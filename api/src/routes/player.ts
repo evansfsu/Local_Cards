@@ -52,4 +52,18 @@ export default async function playerRoutes(fastify: FastifyInstance) {
     });
     return { ok: true };
   });
+
+  /** Current user's wallet/transaction history */
+  fastify.get('/api/player/ledger', async (req, reply) => {
+    const user = getSessionUser(req);
+    if (!user) return reply.status(401).send({ error: 'Not authenticated' });
+    const { limit = '50' } = (req.query as { limit?: string }) ?? {};
+    const take = Math.min(parseInt(limit, 10) || 50, 200);
+    const entries = await prisma.walletLedger.findMany({
+      where: { userId: user.id },
+      orderBy: { createdAt: 'desc' },
+      take,
+    });
+    return { entries: entries.map((e) => ({ id: e.id, type: e.type, amount: e.amount, reason: e.reason, createdAt: e.createdAt })) };
+  });
 }
